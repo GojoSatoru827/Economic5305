@@ -3,13 +3,16 @@ import {
   Crown, Shield, User, Maximize2, Minimize2, Play, RotateCcw,
   Users, AlertTriangle, CheckCircle2, Sparkles, Zap, RefreshCw,
   Award, TrendingUp, Wallet, Smile, HeartHandshake, ChevronRight,
-  SlidersHorizontal
+  SlidersHorizontal, Lock, CheckCircle
 } from 'lucide-react';
 import { db, isFirebaseConfigured } from './firebaseConfig';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 
-// Добавьте сюда числовые Telegram ID главных администраторов (например, [123456789])
+// Числовые Telegram ID главных администраторов (если заходят из TG)
 export const ADMIN_IDS = [];
+
+// Фиксированный секретный пароль для доступа к админке
+const ADMIN_SECRET_PASSWORD = "31050210";
 
 const TOTAL_ROUNDS = 10;
 
@@ -274,14 +277,14 @@ const INITIAL_STATS = {
 };
 
 const INITIAL_SPECIALS = {
-  survey: false,    // «Опрос команды»
-  boost: false,     // «Прокачка»
-  reboot: false     // «Перезагрузка»
+  survey: false,
+  boost: false,
+  reboot: false
 };
 
 const INITIAL_GAME_STATE = {
   round: 1,
-  status: 'active', // 'active' | 'finished'
+  status: 'active',
   players: {},
   updatedAt: Date.now()
 };
@@ -348,263 +351,12 @@ function detectTelegramUser() {
     const tg = window.Telegram?.WebApp;
     const tgUser = tg?.initDataUnsafe?.user;
     if (tgUser && tgUser.id) {
-      const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || `Игрок ${tgUser.id}`;
-      return {
-        id: String(tgUser.id),
-        numericId: Number(tgUser.id),
-        name: fullName,
-        username: tgUser.username || '',
-        source: 'telegram'
-      };
-    }
-  } catch (_) {}
-
-  let saved = null;
-  try {
-    const raw = sessionStorage.getItem(LOCAL_USER_KEY) || localStorage.getItem(LOCAL_USER_KEY);
-    if (raw) saved = JSON.parse(raw);
-  } catch (_) {}
-
-  if (saved && saved.id) {
-    return { ...saved, source: 'browser' };
-  }
-
-  const randNum = Math.floor(100000 + Math.random() * 900000);
-  const generated = {
-    id: `web_${randNum}`,
+      const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || `Игрок ${tgUser.id}`; return { id: String(tgUser.id), numericId: Number(tgUser.id), name: fullName, username: tgUser.username \vert{}\vert{} '', source: 'telegram' }; } } catch (_) {}  let saved = null; try { const raw = sessionStorage.getItem(LOCAL_USER_KEY) \vert{}\vert{} localStorage.getItem(LOCAL_USER_KEY); if (raw) saved = JSON.parse(raw); } catch (_) {}  if (saved && saved.id) { return { ...saved, source: 'browser' }; }  const randNum = Math.floor(100000 + Math.random() * 900000); const generated = { id: `web_${randNum}`,
     numericId: randNum,
-    name: `Игрок #${randNum}`,
-    username: '',
-    source: 'browser'
-  };
-  try {
-    sessionStorage.setItem(LOCAL_USER_KEY, JSON.stringify(generated));
-  } catch (_) {}
-  return generated;
-}
-
-function createFreshPlayer(user) {
-  return {
-    id: user.id,
-    name: user.name,
-    stats: { ...INITIAL_STATS },
-    specials: { ...INITIAL_SPECIALS },
-    activeSurveyRound: null,
-    nextMoodHalved: false,
-    nextProductivityBonus: 0,
-    choices: {}, // { [roundNum]: 'А' | 'Б' | 'В' }
-    crisis: null,
-    eliminatedAtRound: null,
-    updatedAt: Date.now()
-  };
-}
-
-export default function App() {
-  const [tgWebApp, setTgWebApp] = useState(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
-  const [identity] = useState(() => detectTelegramUser());
-  const isConfiguredAdmin = useMemo(
-    () => ADMIN_IDS.map(String).includes(String(identity.id)) || ADMIN_IDS.includes(identity.numericId),
-    [identity]
-  );
-
-  // Переключатель роли для проверки ('admin' | 'player')
-  const [roleOverride, setRoleOverride] = useState(() => (isConfiguredAdmin ? 'admin' : 'player'));
-  const activeRole = roleOverride;
-
-  const [gameState, setGameState] = useState(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_SYNC_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return { ...INITIAL_GAME_STATE, ...parsed, players: parsed.players || {} };
-      }
-    } catch (_) {}
-    return INITIAL_GAME_STATE;
-  });
-
-  const [playerNameInput, setPlayerNameInput] = useState(identity.name);
-  const [toast, setToast] = useState(null);
-
-  const showToast = useCallback((msg, tone = 'info') => {
-    setToast({ msg, tone });
-    setTimeout(() => setToast(null), 3200);
-  }, []);
-
-  // Разворачивание Telegram Mini App + подписка на полноэкранный режим
-  useEffect(() => {
-    const tg = window.Telegram?.WebApp;
-    if (tg) {
-      setTgWebApp(tg);
-      try {
-        tg.ready();
-        tg.expand();
-        if (typeof tg.requestFullscreen === 'function') {
-          // Не вызываем автоматически без жеста, но слушаем события
-        }
-        const handleFsChanged = () => {
-          setIsFullscreen(Boolean(tg.isFullscreen));
-        };
-        tg.onEvent?.('fullscreenChanged', handleFsChanged);
-        return () => tg.offEvent?.('fullscreenChanged', handleFsChanged);
-      } catch (_) {}
-    }
-  }, []);
-
-  useEffect(() => {
-    const onFs = () => {
-      const tgFs = Boolean(window.Telegram?.WebApp?.isFullscreen);
-      const domFs = Boolean(document.fullscreenElement);
-      setIsFullscreen(tgFs || domFs);
-    };
-    document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
-  }, []);
-
-  const toggleFullscreen = async () => {
-    const tg = window.Telegram?.WebApp;
-    try {
-      tg?.expand?.();
-      if (tg && typeof tg.requestFullscreen === 'function' && typeof tg.exitFullscreen === 'function') {
-        if (tg.isFullscreen) {
-          await tg.exitFullscreen();
-        } else {
-          await tg.requestFullscreen();
-        }
-        setIsFullscreen(Boolean(tg.isFullscreen));
-        return;
-      }
-    } catch (_) {}
-
-    try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-      } else if (document.fullscreenElement && document.exitFullscreen) {
-        await document.exitFullscreen();
-      }
-    } catch (_) {
-      setIsFullscreen(prev => !prev);
-    }
+    name: `Игрок #${randNum}`, username: '', source: 'browser' }; try { sessionStorage.setItem(LOCAL_USER_KEY, JSON.stringify(generated)); } catch (_) {} return generated; }  function createFreshPlayer(user) { return { id: user.id, name: user.name, stats: { ...INITIAL_STATS }, specials: { ...INITIAL_SPECIALS }, activeSurveyRound: null, nextMoodHalved: false, nextProductivityBonus: 0, choices: {}, crisis: null, eliminatedAtRound: null, updatedAt: Date.now() }; }  export default function App() { const [tgWebApp, setTgWebApp] = useState(null); const [isFullscreen, setIsFullscreen] = useState(false);  const [identity] = useState(() => detectTelegramUser()); const isConfiguredAdmin = useMemo( () => ADMIN_IDS.map(String).includes(String(identity.id)) \vert{}\vert{} ADMIN_IDS.includes(identity.numericId), [identity] );  // Состояния админки и авторизации const [role, setRole] = useState('player'); // 'player' \vert{} 'admin' const [showPasswordModal, setShowPasswordModal] = useState(false); const [passwordInput, setPasswordInput] = useState(''); const [passwordError, setPasswordError] = useState('');  const [gameState, setGameState] = useState(() => { try { const raw = localStorage.getItem(LOCAL_SYNC_KEY); if (raw) { const parsed = JSON.parse(raw); return { ...INITIAL_GAME_STATE, ...parsed, players: parsed.players \vert{}\vert{} {} }; } } catch (_) {} return INITIAL_GAME_STATE; });  const [playerNameInput, setPlayerNameInput] = useState(identity.name); const [toast, setToast] = useState(null);  const showToast = useCallback((msg, tone = 'info') => { setToast({ msg, tone }); setTimeout(() => setToast(null), 3200); }, []);  // Telegram Mini App useEffect(() => { const tg = window.Telegram?.WebApp; if (tg) { setTgWebApp(tg); try { tg.ready(); tg.expand(); const handleFsChanged = () => { setIsFullscreen(Boolean(tg.isFullscreen)); }; tg.onEvent?.('fullscreenChanged', handleFsChanged); return () => tg.offEvent?.('fullscreenChanged', handleFsChanged); } catch (_) {} } }, []);  useEffect(() => { const onFs = () => { const tgFs = Boolean(window.Telegram?.WebApp?.isFullscreen); const domFs = Boolean(document.fullscreenElement); setIsFullscreen(tgFs \vert{}\vert{} domFs); }; document.addEventListener('fullscreenchange', onFs); return () => document.removeEventListener('fullscreenchange', onFs); }, []);  const toggleFullscreen = async () => { const tg = window.Telegram?.WebApp; try { tg?.expand?.(); if (tg && typeof tg.requestFullscreen === 'function' && typeof tg.exitFullscreen === 'function') { if (tg.isFullscreen) { await tg.exitFullscreen(); } else { await tg.requestFullscreen(); } setIsFullscreen(Boolean(tg.isFullscreen)); return; } } catch (_) {}  try { if (!document.fullscreenElement && document.documentElement.requestFullscreen) { await document.documentElement.requestFullscreen(); } else if (document.fullscreenElement && document.exitFullscreen) { await document.exitFullscreen(); } } catch (_) { setIsFullscreen(prev => !prev); } };  // Синхронизация состояния (Firestore / LocalStorage) useEffect(() => { if (isFirebaseConfigured && db) { const docRef = doc(db, 'labor_tactics_game', 'main_session'); const unsub = onSnapshot( docRef, (snap) => { if (snap.exists()) { const remote = snap.data(); const merged = { ...INITIAL_GAME_STATE, ...remote, players: remote.players \vert{}\vert{} {} }; setGameState(merged); try { localStorage.setItem(LOCAL_SYNC_KEY, JSON.stringify(merged)); } catch (_) {} } else { setDoc(docRef, INITIAL_GAME_STATE).catch(() => {}); } }, () => { showToast('Ошибка связи с Firestore, работаем локально', 'error'); } ); return () => unsub(); }  const syncFromStorage = () => { try { const raw = localStorage.getItem(LOCAL_SYNC_KEY); if (raw) { const parsed = JSON.parse(raw); setGameState({ ...INITIAL_GAME_STATE, ...parsed, players: parsed.players \vert{}\vert{} {} }); } } catch (_) {} };  const onStorage = (e) => { if (e.key === LOCAL_SYNC_KEY && e.newValue) { try { const parsed = JSON.parse(e.newValue); setGameState({ ...INITIAL_GAME_STATE, ...parsed, players: parsed.players \vert{}\vert{} {} }); } catch (_) {} } };  let bc = null; if (typeof BroadcastChannel !== 'undefined') { bc = new BroadcastChannel(CHANNEL_NAME); bc.onmessage = (ev) => { if (ev.data?.type === 'STATE_UPDATE' && ev.data?.payload) { setGameState(ev.data.payload); } }; }  window.addEventListener('storage', onStorage); window.addEventListener('focus', syncFromStorage);  return () => { window.removeEventListener('storage', onStorage); window.removeEventListener('focus', syncFromStorage); if (bc) bc.close(); }; }, [showToast]);  const persistGameState = useCallback(async (nextState) => { const stamped = { ...nextState, updatedAt: Date.now() }; setGameState(stamped); try { localStorage.setItem(LOCAL_SYNC_KEY, JSON.stringify(stamped)); } catch (_) {}  if (typeof BroadcastChannel !== 'undefined') { try { const bc = new BroadcastChannel(CHANNEL_NAME); bc.postMessage({ type: 'STATE_UPDATE', payload: stamped }); bc.close(); } catch (_) {} }  if (isFirebaseConfigured && db) { try { const docRef = doc(db, 'labor_tactics_game', 'main_session'); await setDoc(docRef, stamped); } catch (_) { showToast('Не удалось записать в Firestore', 'error'); } } }, [showToast]);  const currentRoundObj = ROUNDS[Math.min(Math.max(gameState.round - 1, 0), TOTAL_ROUNDS - 1)]; const currentPlayer = gameState.players[identity.id] \vert{}\vert{} null;  // Обработка попытки входа в Админ-панель const handleToggleRoleClick = (targetRole) => { if (targetRole === 'admin') { if (isConfiguredAdmin) { setRole('admin'); showToast('Вход выполнен (Admin ID)', 'success'); } else { setPasswordInput(''); setPasswordError(''); setShowPasswordModal(true); } } else { setRole('player'); } };  const handlePasswordSubmit = (e) => { e.preventDefault(); if (passwordInput === ADMIN_SECRET_PASSWORD) { setRole('admin'); setShowPasswordModal(false); setPasswordInput(''); setPasswordError(''); showToast('Авторизация успешна. Панель админа открыта.', 'success'); } else { setPasswordError('Неверный пароль администратора'); } };  const handleJoinOrRename = (e) => { e.preventDefault(); const cleanName = (playerNameInput \vert{}\vert{} '').trim() \vert{}\vert{} identity.name; const base = currentPlayer \vert{}\vert{} createFreshPlayer({ ...identity, name: cleanName }); const updatedPlayer = { ...base, name: cleanName, updatedAt: Date.now() }; persistGameState({ ...gameState, players: { ...gameState.players, [identity.id]: updatedPlayer } }); showToast(`Вы в игре как «${cleanName}»`, 'success');
   };
 
-  // Синхронизация состояния через Firestore onSnapshot или локально между вкладками
-  useEffect(() => {
-    if (isFirebaseConfigured && db) {
-      const docRef = doc(db, 'labor_tactics_game', 'main_session');
-      const unsub = onSnapshot(
-        docRef,
-        (snap) => {
-          if (snap.exists()) {
-            const remote = snap.data();
-            const merged = {
-              ...INITIAL_GAME_STATE,
-              ...remote,
-              players: remote.players || {}
-            };
-            setGameState(merged);
-            try {
-              localStorage.setItem(LOCAL_SYNC_KEY, JSON.stringify(merged));
-            } catch (_) {}
-          } else {
-            setDoc(docRef, INITIAL_GAME_STATE).catch(() => {});
-          }
-        },
-        () => {
-          showToast('Ошибка связи с Firestore, работаем локально', 'error');
-        }
-      );
-      return () => unsub();
-    }
-
-    const syncFromStorage = () => {
-      try {
-        const raw = localStorage.getItem(LOCAL_SYNC_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          setGameState({ ...INITIAL_GAME_STATE, ...parsed, players: parsed.players || {} });
-        }
-      } catch (_) {}
-    };
-
-    const onStorage = (e) => {
-      if (e.key === LOCAL_SYNC_KEY && e.newValue) {
-        try {
-          const parsed = JSON.parse(e.newValue);
-          setGameState({ ...INITIAL_GAME_STATE, ...parsed, players: parsed.players || {} });
-        } catch (_) {}
-      }
-    };
-
-    let bc = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      bc = new BroadcastChannel(CHANNEL_NAME);
-      bc.onmessage = (ev) => {
-        if (ev.data?.type === 'STATE_UPDATE' && ev.data?.payload) {
-          setGameState(ev.data.payload);
-        }
-      };
-    }
-
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('focus', syncFromStorage);
-
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener('focus', syncFromStorage);
-      if (bc) bc.close();
-    };
-  }, [showToast]);
-
-  const persistGameState = useCallback(async (nextState) => {
-    const stamped = { ...nextState, updatedAt: Date.now() };
-    setGameState(stamped);
-    try {
-      localStorage.setItem(LOCAL_SYNC_KEY, JSON.stringify(stamped));
-    } catch (_) {}
-
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        const bc = new BroadcastChannel(CHANNEL_NAME);
-        bc.postMessage({ type: 'STATE_UPDATE', payload: stamped });
-        bc.close();
-      } catch (_) {}
-    }
-
-    if (isFirebaseConfigured && db) {
-      try {
-        const docRef = doc(db, 'labor_tactics_game', 'main_session');
-        await setDoc(docRef, stamped);
-      } catch (_) {
-        showToast('Не удалось записать в Firestore', 'error');
-      }
-    }
-  }, [showToast]);
-
-  const currentRoundObj = ROUNDS[Math.min(Math.max(gameState.round - 1, 0), TOTAL_ROUNDS - 1)];
-  const currentPlayer = gameState.players[identity.id] || null;
-
-  // Регистрация / обновление имени игрока
-  const handleJoinOrRename = (e) => {
-    e.preventDefault();
-    const cleanName = (playerNameInput || '').trim() || identity.name;
-    const base = currentPlayer || createFreshPlayer({ ...identity, name: cleanName });
-    const updatedPlayer = {
-      ...base,
-      name: cleanName,
-      updatedAt: Date.now()
-    };
-    persistGameState({
-      ...gameState,
-      players: {
-        ...gameState.players,
-        [identity.id]: updatedPlayer
-      }
-    });
-    showToast(`Вы в игре как «${cleanName}»`, 'success');
-  };
-
-  // Спец-действие 1: «Опрос команды»
+  // Спец-действия
   const handleUseSurvey = () => {
     if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active') return;
     if (currentPlayer.specials.survey) return;
@@ -628,7 +380,6 @@ export default function App() {
     showToast('«Опрос команды»: риски раунда открыты, просадка Настроя снижена вдвое', 'success');
   };
 
-  // Спец-действие 2: «Прокачка» (+6% к следующему положительному изменению Выработки)
   const handleUseBoost = () => {
     if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active') return;
     if (currentPlayer.specials.boost) return;
@@ -647,7 +398,6 @@ export default function App() {
     showToast('«Прокачка» готова: +6% к следующему плюсу Выработки', 'success');
   };
 
-  // Спец-действие 3: «Перезагрузка» (восстанавливает Настрой на +15%)
   const handleUseReboot = () => {
     if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active') return;
     if (currentPlayer.specials.reboot) return;
@@ -667,7 +417,6 @@ export default function App() {
     showToast('«Перезагрузка»: Настрой восстановлен на +15%', 'success');
   };
 
-  // Выбор варианта А / Б / В в текущем раунде
   const handleChooseOption = (option) => {
     if (gameState.status !== 'active') return;
     const basePlayer = currentPlayer || createFreshPlayer(identity);
@@ -731,38 +480,7 @@ export default function App() {
     });
 
     if (crisis) {
-      showToast(`Кризис (${crisis.label})! Показатель упал до 0%.`, 'error');
-    } else {
-      showToast(`Раунд ${gameState.round}: выбран вариант ${option.key}`, 'success');
-    }
-  };
-
-  // Админ: Следующий раунд (после 10-го раунда — Финал)
-  const handleNextRound = () => {
-    if (gameState.status === 'finished') return;
-    if (gameState.round >= TOTAL_ROUNDS) {
-      persistGameState({
-        ...gameState,
-        status: 'finished'
-      });
-      showToast('Все 10 раундов завершены — открыт финал!', 'success');
-      return;
-    }
-    const nextR = gameState.round + 1;
-    persistGameState({
-      ...gameState,
-      round: nextR
-    });
-    showToast(`Переход к раунду ${nextR} из ${TOTAL_ROUNDS}`, 'info');
-  };
-
-  // Админ: Сбросить игру
-  const handleResetGame = () => {
-    const resetPlayers = {};
-    Object.entries(gameState.players || {}).forEach(([pid, p]) => {
-      resetPlayers[pid] = createFreshPlayer({
-        id: p.id || pid,
-        name: p.name || `Игрок ${pid}`
+      showToast(`Кризис (${crisis.label})! Показатель упал до 0\%.`, 'error'); } else { showToast(`Раунд ${gameState.round}: выбран вариант ${option.key}`, 'success'); } };  const handleNextRound = () => { if (gameState.status === 'finished') return; if (gameState.round >= TOTAL_ROUNDS) { persistGameState({ ...gameState, status: 'finished' }); showToast('Все 10 раундов завершены — открыт финал!', 'success'); return; } const nextR = gameState.round + 1; persistGameState({ ...gameState, round: nextR }); showToast(`Переход к раунду ${nextR} из ${TOTAL_ROUNDS}`, 'info'); };  const handleResetGame = () => { const resetPlayers = {}; Object.entries(gameState.players \vert{}\vert{} {}).forEach(([pid, p]) => { resetPlayers[pid] = createFreshPlayer({ id: p.id \vert{}\vert{} pid, name: p.name \vert{}\vert{} `Игрок ${pid}`
       });
     });
 
@@ -774,7 +492,6 @@ export default function App() {
     showToast('Игра сброшена: Раунд 1, шкалы по 70%', 'info');
   };
 
-  // Аналитика для админа и рейтинга
   const playersList = useMemo(() => {
     return Object.values(gameState.players || {}).map(p => ({
       ...p,
@@ -811,6 +528,26 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-14">
+      {!isFirebaseConfigured && (
+        <div className="bg-amber-500 text-white text-xs sm:text-sm py-2 px-4 text-center font-medium">
+          Локальный демо-режим: проверь ключи Firebase в файле <code className="bg-amber-600 px-1.5 py-0.5 rounded">src/firebaseConfig.js</code>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-medium transition-all ${
+            toast.tone === 'error'
+              ? 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+              : toast.tone === 'success'
+              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+              : 'bg-slate-900/95 border-slate-700 text-slate-100'
+          }`}
+        >
+          {toast.msg}
+        </div>
+      )}
+
       {/* Верхняя панель */}
       <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
         <div className="board-container mx-auto px-4 mobile-compact-pad py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -828,7 +565,7 @@ export default function App() {
                 </span>
               </div>
               <p className="text-xs text-slate-400 truncate">
-                {isFirebaseConfigured ? 'Облако Firestore' : 'Локальный режим (вкладки / браузер)'} • {identity.name}
+                {identity.name} • {role === 'admin' ? '👑 Админ' : 'Игрок'}
               </p>
             </div>
           </div>
@@ -838,9 +575,9 @@ export default function App() {
             <div className="inline-flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700 text-xs">
               <button
                 type="button"
-                onClick={() => setRoleOverride('player')}
+                onClick={() => handleToggleRoleClick('player')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium transition ${
-                  activeRole === 'player'
+                  role === 'player'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-300 hover:text-white'
                 }`}
@@ -850,9 +587,9 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setRoleOverride('admin')}
+                onClick={() => handleToggleRoleClick('admin')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium transition ${
-                  activeRole === 'admin'
+                  role === 'admin'
                     ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
                     : 'text-slate-300 hover:text-white'
                 }`}
@@ -876,26 +613,10 @@ export default function App() {
         </div>
       </header>
 
-      {/* Уведомления */}
-      {toast && (
-        <div
-          className={`fixed bottom-4 right-4 z-50 max-w-sm px-4 py-3 rounded-2xl shadow-xl border text-xs sm:text-sm font-medium ${
-            toast.tone === 'error'
-              ? 'bg-rose-950/95 border-rose-500/50 text-rose-100'
-              : toast.tone === 'success'
-              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
-              : 'bg-slate-900/95 border-slate-700 text-slate-100'
-          }`}
-        >
-          {toast.msg}
-        </div>
-      )}
-
       <main className="board-container mx-auto px-4 mobile-compact-pad pt-5 space-y-5">
-        {activeRole === 'admin' ? (
+        {role === 'admin' ? (
           /* ================= ЭКРАН 👑 ГЛАВНОГО АДМИНА ================= */
           <div className="space-y-5">
-            {/* Панель управления раундами */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
@@ -939,7 +660,7 @@ export default function App() {
                 <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
                   <div className="text-xs text-slate-400">Раунд</div>
                   <div className="text-xl sm:text-2xl font-extrabold text-white mt-0.5">
-                    {showFinalScreen ? 'Финал' : `${gameState.round} / ${TOTAL_ROUNDS}`}
+                    {showFinalScreen ? 'Финал' : `${gameState.round} /${TOTAL_ROUNDS}`}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
                     Ход сделали: {statsSummary.movedInRound} из {statsSummary.total}
@@ -974,7 +695,6 @@ export default function App() {
               </div>
             </section>
 
-            {/* Адаптивная сетка: Текущий раунд + Живой рейтинг */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Текущий раунд для ведущего */}
               <section className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 h-fit">
@@ -998,16 +718,16 @@ export default function App() {
                       </div>
                       <div className="text-slate-400 flex flex-wrap gap-2">
                         {opt.effects.budget !== undefined && (
-                          <span>Бюджет: {opt.effects.budget > 0 ? `+${opt.effects.budget}%` : `${opt.effects.budget}%`}</span>
+                          <span>Бюджет: {opt.effects.budget > 0 ? `+${opt.effects.budget}\%` : `${opt.effects.budget}%`}</span>
                         )}
                         {opt.effects.productivity !== undefined && (
-                          <span>Выработка: {opt.effects.productivity > 0 ? `+${opt.effects.productivity}%` : `${opt.effects.productivity}%`}</span>
+                          <span>Выработка: {opt.effects.productivity > 0 ? `+${opt.effects.productivity}\%` : `${opt.effects.productivity}%`}</span>
                         )}
                         {opt.effects.mood !== undefined && (
-                          <span>Настрой: {opt.effects.mood > 0 ? `+${opt.effects.mood}%` : `${opt.effects.mood}%`}</span>
+                          <span>Настрой: {opt.effects.mood > 0 ? `+${opt.effects.mood}\%` : `${opt.effects.mood}%`}</span>
                         )}
                         {opt.effects.reputation !== undefined && (
-                          <span>Репутация: {opt.effects.reputation > 0 ? `+${opt.effects.reputation}%` : `${opt.effects.reputation}%`}</span>
+                          <span>Репутация: {opt.effects.reputation > 0 ? `+${opt.effects.reputation}\%` : `${opt.effects.reputation}%`}</span>
                         )}
                       </div>
                     </div>
@@ -1038,101 +758,19 @@ export default function App() {
                       return (
                         <div
                           key={p.id}
-                          className={`rounded-xl border p-3.5 transition ${
-                            p.crisis
-                              ? 'bg-rose-950/25 border-rose-500/40'
-                              : 'bg-slate-950/60 border-slate-800'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 font-bold text-xs flex items-center justify-center shrink-0">
-                                #{idx + 1}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="font-semibold text-sm text-white truncate flex items-center gap-2">
-                                  <span>{p.name}</span>
-                                  {p.crisis ? (
-                                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold">
-                                      {p.crisis.label}
-                                    </span>
-                                  ) : pickedNow ? (
-                                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                                      Выбор: {pickedNow}
-                                    </span>
-                                  ) : (
-                                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
-                                      Думает...
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="text-right">
-                              <span className="text-xs text-slate-400 mr-1.5">Индекс:</span>
-                              <span className="font-extrabold text-sm sm:text-base text-cyan-300">
-                                {p.index}%
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* 4 шкалы игрока */}
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-2.5 border-t border-slate-800/80 text-xs">
-                            <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
-                              <span className="text-slate-400">Бюджет</span>
-                              <span className={`font-bold ${p.stats.budget === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
+                          className={`rounded-xl border p-3.5 transition ${ p.crisis ? 'bg-rose-950/25 border-rose-500/40' : 'bg-slate-950/60 border-slate-800' }`} > <div className="flex flex-wrap items-center justify-between gap-2"> <div className="flex items-center gap-2.5 min-w-0"> <span className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 font-bold text-xs flex items-center justify-center shrink-0"> #{idx + 1} </span> <div className="min-w-0"> <div className="font-semibold text-sm text-white truncate flex items-center gap-2"> <span>{p.name}</span> {p.crisis ? ( <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold"> {p.crisis.label} </span> ) : pickedNow ? ( <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"> Выбор: {pickedNow} </span> ) : ( <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400"> Думает... </span> )} </div> </div> </div>  <div className="text-right"> <span className="text-xs text-slate-400 mr-1.5">Индекс:</span> <span className="font-extrabold text-sm sm:text-base text-cyan-300"> {p.index}\% </span> </div> </div>  {/* 4 шкалы игрока */} <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-2.5 border-t border-slate-800/80 text-xs"> <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"> <span className="text-slate-400">Бюджет</span> <span className={`font-bold ${p.stats.budget === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
                                 {p.stats.budget}%
                               </span>
                             </div>
                             <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
                               <span className="text-slate-400">Выработка</span>
-                              <span className={`font-bold ${p.stats.productivity === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
-                                {p.stats.productivity}%
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
-                              <span className="text-slate-400">Настрой</span>
-                              <span className={`font-bold ${p.stats.mood === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
+                              <span className={`font-bold ${p.stats.productivity === 0 ? 'text-rose-400' : 'text-slate-100'}`}> {p.stats.productivity}\% </span> </div> <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"> <span className="text-slate-400">Настрой</span> <span className={`font-bold ${p.stats.mood === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
                                 {p.stats.mood}%
                               </span>
                             </div>
                             <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
                               <span className="text-slate-400">Репутация</span>
-                              <span className={`font-bold ${p.stats.reputation === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
-                                {p.stats.reputation}%
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </div>
-          </div>
-        ) : showFinalScreen ? (
-          /* ================= ЭКРАН ФИНАЛА (ПОСЛЕ 10-ГО РАУНДА) ================= */
-          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-7 space-y-6">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-5">
-              <div className="space-y-1.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                  <Award className="w-3.5 h-3.5" />
-                  Итоги 10 раундов • {myArchetype.badge}
-                </span>
-                <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
-                  {myArchetype.title}
-                </h2>
-                <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
-                  {myArchetype.description}
-                </p>
-              </div>
-
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl px-5 py-4 text-center shrink-0">
-                <div className="text-xs text-slate-400">Итоговый индекс</div>
-                <div className="text-3xl sm:text-4xl font-black text-cyan-300 mt-1">
-                  {currentPlayer ? `${myIndex}%` : '—'}
+                              <span className={`font-bold ${p.stats.reputation === 0 ? 'text-rose-400' : 'text-slate-100'}`}> {p.stats.reputation}\% </span> </div> </div> </div> ); })} </div> )} </section> </div> </div> ) : showFinalScreen ? ( /* ================= ЭКРАН ФИНАЛА (ПОСЛЕ 10-ГО РАУНДА) ================= */ <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-7 space-y-6"> <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-5"> <div className="space-y-1.5"> <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"> <Award className="w-3.5 h-3.5" /> Итоги 10 раундов • {myArchetype.badge} </span> <h2 className="text-2xl sm:text-3xl font-extrabold text-white"> {myArchetype.title} </h2> <p className="text-sm text-slate-300 max-w-2xl leading-relaxed"> {myArchetype.description} </p> </div>  <div className="bg-slate-950 border border-slate-800 rounded-2xl px-5 py-4 text-center shrink-0"> <div className="text-xs text-slate-400">Итоговый индекс</div> <div className="text-3xl sm:text-4xl font-black text-cyan-300 mt-1"> {currentPlayer ? `${myIndex}%` : '—'}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">Среднее по 4 шкалам</div>
               </div>
@@ -1158,8 +796,7 @@ export default function App() {
                       </div>
                       <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden mt-2">
                         <div
-                          className={`h-full transition-all ${item.val === 0 ? 'bg-rose-500' : 'bg-indigo-500'}`}
-                          style={{ width: `${item.val}%` }}
+                          className={`h-full transition-all ${item.val === 0 ? 'bg-rose-500' : 'bg-indigo-500'}`} style={{ width: `${item.val}%` }}
                         />
                       </div>
                     </div>
@@ -1254,262 +891,4 @@ export default function App() {
                   return (
                     <div
                       key={item.key}
-                      className={`rounded-xl border p-3.5 transition ${
-                        isZero
-                          ? 'bg-rose-950/40 border-rose-500/50'
-                          : isLow
-                          ? 'bg-amber-950/20 border-amber-500/35'
-                          : 'bg-slate-950/70 border-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-xs text-slate-400">
-                        <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                          <Icon className="w-3.5 h-3.5 text-slate-400" />
-                          {item.label}
-                        </span>
-                        <span className={`font-extrabold text-sm ${isZero ? 'text-rose-400' : 'text-white'}`}>
-                          {val}%
-                        </span>
-                      </div>
-
-                      <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden mt-2.5">
-                        <div
-                          className={`h-full transition-all duration-300 ${isZero ? 'bg-rose-500' : item.barClass}`}
-                          style={{ width: `${val}%` }}
-                        />
-                      </div>
-
-                      <div className="text-[11px] text-slate-500 mt-1.5">
-                        0% → {item.crisisName}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Активные бонусы / статусы игрока */}
-              {currentPlayer && (currentPlayer.nextMoodHalved || (currentPlayer.nextProductivityBonus || 0) > 0) && (
-                <div className="flex flex-wrap gap-2 mt-3">
-                  {currentPlayer.nextMoodHalved && (
-                    <span className="text-xs px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">
-                      Опрос команды: просадка Настроя ÷ 2
-                    </span>
-                  )}
-                  {(currentPlayer.nextProductivityBonus || 0) > 0 && (
-                    <span className="text-xs px-2.5 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-medium">
-                      Прокачка: +{currentPlayer.nextProductivityBonus}% к следующему плюсу Выработки
-                    </span>
-                  )}
-                </div>
-              )}
-            </section>
-
-            {/* Баннер кризисного вылета */}
-            {myCrisis && (
-              <section className="bg-rose-950/45 border border-rose-500/50 rounded-2xl p-4 sm:p-5 flex items-start gap-3.5">
-                <AlertTriangle className="w-6 h-6 text-rose-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <h3 className="font-bold text-base text-rose-200">
-                    Кризисный вылет: {myCrisis.label}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-rose-100/90 leading-relaxed">
-                    {myCrisis.detail} Вы больше не делаете ходы в этой партии — следите за ходом игры или дождитесь сброса от администратора.
-                  </p>
-                </div>
-              </section>
-            )}
-
-            {/* Спец-действия (по 1 применению за игру) */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-bold text-sm sm:text-base flex items-center gap-2 text-white">
-                  <Sparkles className="w-4 h-4 text-amber-400" />
-                  Спец-действия (по 1 разу за всю игру)
-                </h2>
-                <span className="text-xs text-slate-400">Тактический резерв</span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* 1. Опрос команды */}
-                <button
-                  type="button"
-                  onClick={handleUseSurvey}
-                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.survey)}
-                  className={`text-left rounded-xl border p-3.5 transition flex flex-col justify-between gap-2 ${
-                    currentPlayer?.specials?.survey
-                      ? 'bg-slate-950/40 border-slate-800/70 opacity-55 cursor-not-allowed'
-                      : 'bg-slate-950/75 border-slate-700 hover:border-amber-400/70 hover:bg-slate-900'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm text-white flex items-center gap-1.5">
-                        <SlidersHorizontal className="w-4 h-4 text-amber-400" />
-                        Опрос команды
-                      </span>
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                        {currentPlayer?.specials?.survey ? 'Использовано' : 'Доступно'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                      Подсвечивает скрытые риски вариантов в текущем раунде и снижает следующую просадку Настроя вдвое.
-                    </p>
-                  </div>
-                </button>
-
-                {/* 2. Прокачка */}
-                <button
-                  type="button"
-                  onClick={handleUseBoost}
-                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.boost)}
-                  className={`text-left rounded-xl border p-3.5 transition flex flex-col justify-between gap-2 ${
-                    currentPlayer?.specials?.boost
-                      ? 'bg-slate-950/40 border-slate-800/70 opacity-55 cursor-not-allowed'
-                      : 'bg-slate-950/75 border-slate-700 hover:border-indigo-400/70 hover:bg-slate-900'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm text-white flex items-center gap-1.5">
-                        <Zap className="w-4 h-4 text-indigo-400" />
-                        Прокачка
-                      </span>
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                        {currentPlayer?.specials?.boost ? 'Использовано' : 'Доступно'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                      Добавляет +6% к следующему положительному изменению Выработки.
-                    </p>
-                  </div>
-                </button>
-
-                {/* 3. Перезагрузка */}
-                <button
-                  type="button"
-                  onClick={handleUseReboot}
-                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.reboot)}
-                  className={`text-left rounded-xl border p-3.5 transition flex flex-col justify-between gap-2 ${
-                    currentPlayer?.specials?.reboot
-                      ? 'bg-slate-950/40 border-slate-800/70 opacity-55 cursor-not-allowed'
-                      : 'bg-slate-950/75 border-slate-700 hover:border-emerald-400/70 hover:bg-slate-900'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm text-white flex items-center gap-1.5">
-                        <RefreshCw className="w-4 h-4 text-emerald-400" />
-                        Перезагрузка
-                      </span>
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                        {currentPlayer?.specials?.reboot ? 'Использовано' : 'Доступно'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                      Восстанавливает Настрой на +15%.
-                    </p>
-                  </div>
-                </button>
-              </div>
-            </section>
-
-            {/* Ситуация и 3 варианта ответа текущего раунда */}
-            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-indigo-400">
-                    Раунд {currentRoundObj.id} из {TOTAL_ROUNDS} • {currentRoundObj.title}
-                  </div>
-                  <h2 className="text-lg sm:text-xl font-bold text-white mt-1 leading-snug">
-                    «{currentRoundObj.situation}»
-                  </h2>
-                </div>
-
-                {myRoundChoice && (
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    <CheckCircle2 className="w-4 h-4" />
-                    Выбран вариант {myRoundChoice}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 pt-1">
-                {currentRoundObj.options.map(opt => {
-                  const isChosen = myRoundChoice === opt.key;
-                  const disabled = Boolean(myCrisis) || Boolean(myRoundChoice);
-
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => handleChooseOption(opt)}
-                      className={`text-left rounded-2xl border p-4 transition flex flex-col justify-between gap-4 ${
-                        isChosen
-                          ? 'bg-indigo-950/50 border-indigo-400 ring-2 ring-indigo-500/30'
-                          : disabled
-                          ? 'bg-slate-950/45 border-slate-800/80 opacity-65 cursor-not-allowed'
-                          : 'bg-slate-950/75 border-slate-800 hover:border-indigo-400 hover:bg-slate-900/90'
-                      }`}
-                    >
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="w-7 h-7 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-extrabold text-xs flex items-center justify-center">
-                            {opt.key}
-                          </span>
-                          {!disabled && <ChevronRight className="w-4 h-4 text-slate-500" />}
-                        </div>
-
-                        <div className="font-semibold text-sm sm:text-base text-white leading-snug">
-                          {opt.text}
-                        </div>
-
-                        {surveyRevealedHere && (
-                          <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-2.5 text-xs text-amber-200 leading-relaxed">
-                            <strong className="text-amber-300">Риск (Опрос команды):</strong> {opt.riskHint}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Эффекты шкал */}
-                      <div className="flex flex-wrap gap-1.5 pt-2.5 border-t border-slate-800/80 text-xs">
-                        {opt.effects.budget !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.budget >= 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Бюджет {opt.effects.budget > 0 ? `+${opt.effects.budget}%` : `${opt.effects.budget}%`}
-                          </span>
-                        )}
-                        {opt.effects.productivity !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.productivity >= 0 ? 'bg-indigo-500/15 text-indigo-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Выработка {opt.effects.productivity > 0 ? `+${opt.effects.productivity}%` : `${opt.effects.productivity}%`}
-                          </span>
-                        )}
-                        {opt.effects.mood !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.mood >= 0 ? 'bg-amber-500/15 text-amber-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Настрой {opt.effects.mood > 0 ? `+${opt.effects.mood}%` : `${opt.effects.mood}%`}
-                          </span>
-                        )}
-                        {opt.effects.reputation !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.reputation >= 0 ? 'bg-cyan-500/15 text-cyan-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Репутация {opt.effects.reputation > 0 ? `+${opt.effects.reputation}%` : `${opt.effects.reputation}%`}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          </div>
-        )}
-      </main>
-    </div>
-  );
-}
+                      className={`rounded-xl border p-3.5 transition
