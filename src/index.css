@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@media (min-width: 1024px) {
+  .board-container {
+    max-width: 1360px;
+  }
+}
+
+@media (max-width: 640px) {
+  .mobile-compact-pad {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+}
