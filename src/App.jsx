@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Crown, Shield, User, Maximize2, Minimize2, Play, RotateCcw,
   Users, AlertTriangle, CheckCircle2, Sparkles, Zap, RefreshCw,
@@ -16,6 +16,9 @@ const ADMIN_SECRET_PASSWORD = "31050210";
 
 const TOTAL_ROUNDS = 10;
 const ROUND_DURATION_SEC = 45;
+
+// Штраф за пропуск хода по истечении 45 секунд (применяется к каждому из 4 показателей)
+const AFK_PENALTY_PER_STAT = -10;
 
 const ROUNDS = [
   {
@@ -398,8 +401,35 @@ function createFreshPlayer(user) {
     nextMoodHalved: false,
     nextProductivityBonus: 0,
     choices: {},
+    missedRounds: {},
     crisis: null,
     eliminatedAtRound: null,
+    updatedAt: Date.now()
+  };
+}
+
+function applyMissedRoundPenalty(player, roundNum) {
+  if (!player || player.crisis) return player;
+  if (player.choices?.[roundNum] || player.missedRounds?.[roundNum]) return player;
+
+  const nextStats = {
+    budget: clampStat(player.stats.budget + AFK_PENALTY_PER_STAT),
+    productivity: clampStat(player.stats.productivity + AFK_PENALTY_PER_STAT),
+    mood: clampStat(player.stats.mood + AFK_PENALTY_PER_STAT),
+    reputation: clampStat(player.stats.reputation + AFK_PENALTY_PER_STAT)
+  };
+
+  const crisis = getCrisisReason(nextStats);
+
+  return {
+    ...player,
+    stats: nextStats,
+    missedRounds: {
+      ...(player.missedRounds || {}),
+      [roundNum]: true
+    },
+    crisis,
+    eliminatedAtRound: crisis ? roundNum : player.eliminatedAtRound,
     updatedAt: Date.now()
   };
 }
@@ -434,6 +464,7 @@ export default function App() {
   const [playerNameInput, setPlayerNameInput] = useState(identity.name);
   const [toast, setToast] = useState(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const penaltyAppliedKeyRef = useRef('');
 
   const showToast = useCallback((msg, tone = 'info') => {
     setToast({ msg, tone });
@@ -603,6 +634,35 @@ export default function App() {
   }, [gameState.status, gameState.roundStartedAt, nowTick]);
 
   const isTimeUp = gameState.status === 'active' && timeLeftSec <= 0;
+
+  // Автоштраф за бездействие, когда вышло 45 сек на раунд
+  useEffect(() => {
+    if (!isTimeUp || !gameState.roundStartedAt) return;
+    const roundKey = `${gameState.round}_${gameState.roundStartedAt}`;
+    if (penaltyAppliedKeyRef.current === roundKey) return;
+
+    const currentP = gameState.players?.[identity.id];
+    if (!currentP || currentP.crisis || currentP.choices?.[gameState.round] || currentP.missedRounds?.[gameState.round]) {
+      penaltyAppliedKeyRef.current = roundKey;
+      return;
+    }
+
+    penaltyAppliedKeyRef.current = roundKey;
+    const penalized = applyMissedRoundPenalty(currentP, gameState.round);
+    persistGameState({
+      ...gameState,
+      players: {
+        ...gameState.players,
+        [identity.id]: penalized
+      }
+    });
+
+    if (penalized.crisis) {
+      showToast(`Время вышло! Штраф ${AFK_PENALTY_PER_STAT}% по шкалам — кризис (${penalized.crisis.label}).`, 'error');
+    } else {
+      showToast(`Время вышло! За бездействие начислен штраф ${AFK_PENALTY_PER_STAT}% по всем шкалам.`, 'error');
+    }
+  }, [isTimeUp, gameState, identity.id, persistGameState, showToast]);
 
   const currentRoundObj = ROUNDS[Math.min(Math.max(gameState.round - 1, 0), TOTAL_ROUNDS - 1)];
   const currentPlayer = gameState.players[identity.id] || null;
@@ -793,6 +853,7 @@ export default function App() {
   // Админ: Начать игру из лобби
   const handleStartGame = () => {
     const startTs = Date.now();
+    penaltyAppliedKeyRef.current = '';
     setNowTick(startTs);
     persistGameState({
       ...gameState,
@@ -803,31 +864,46 @@ export default function App() {
     showToast('Игра началась! Раунд 1 — 45 секунд на ответ.', 'success');
   };
 
+  // Применяем штраф всем неответившим в текущем раунде при переходе/завершении от админа
+  const getPlayersWithRoundPenalties = useCallback((playersObj, roundNum) => {
+    const updated = {};
+    Object.entries(playersObj || {}).forEach(([pid, p]) => {
+      updated[pid] = applyMissedRoundPenalty(p, roundNum);
+    });
+    return updated;
+  }, []);
+
   // Админ: Следующий раунд
   const handleNextRound = () => {
     if (gameState.status !== 'active') return;
+    const penalizedPlayers = getPlayersWithRoundPenalties(gameState.players, gameState.round);
+
     if (gameState.round >= TOTAL_ROUNDS) {
       persistGameState({
         ...gameState,
         status: 'finished',
-        roundStartedAt: null
+        roundStartedAt: null,
+        players: penalizedPlayers
       });
       showToast('Все 10 раундов завершены — открыт финал!', 'success');
       return;
     }
     const nextR = gameState.round + 1;
     const startTs = Date.now();
+    penaltyAppliedKeyRef.current = '';
     setNowTick(startTs);
     persistGameState({
       ...gameState,
       round: nextR,
-      roundStartedAt: startTs
+      roundStartedAt: startTs,
+      players: penalizedPlayers
     });
     showToast(`Раунд ${nextR} из ${TOTAL_ROUNDS} начался (45 сек.)`, 'info');
   };
 
   // Админ: Сбросить игру в лобби
   const handleResetGame = () => {
+    penaltyAppliedKeyRef.current = '';
     const resetPlayers = {};
     Object.entries(gameState.players || {}).forEach(([pid, p]) => {
       resetPlayers[pid] = createFreshPlayer({
@@ -878,6 +954,7 @@ export default function App() {
   const myIndex = currentPlayer ? calcIndex(currentPlayer.stats) : 70;
   const myArchetype = getArchetype(myIndex, myCrisis);
   const myRoundChoice = currentPlayer?.choices?.[gameState.round] || null;
+  const myMissedRound = Boolean(currentPlayer?.missedRounds?.[gameState.round]);
   const surveyRevealedHere = currentPlayer?.activeSurveyRound === gameState.round;
   const timerPercent = Math.round((timeLeftSec / ROUND_DURATION_SEC) * 100);
 
@@ -999,7 +1076,7 @@ export default function App() {
                     <p className="text-xs text-slate-400">
                       {isLobby
                         ? 'Игроки собираются в лобби. Вопросы скрыты у всех до старта.'
-                        : 'Управление раундами, таймером (45 сек.) и рейтингом участников'}
+                        : `Штраф за молчание по таймеру: ${AFK_PENALTY_PER_STAT}% по всем 4 шкалам`}
                     </p>
                   </div>
                 </div>
@@ -1084,7 +1161,6 @@ export default function App() {
             </section>
 
             {isLobby ? (
-              /* В лобби у админа показываем только список игроков, без спойлера вопросов */
               <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-bold text-base flex items-center gap-2">
@@ -1128,7 +1204,6 @@ export default function App() {
                 )}
               </section>
             ) : (
-              /* Во время активной игры и в финале у админа видны текущий раунд (без эффектов шкал) и рейтинг */
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 <section className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 h-fit">
                   <div className="flex items-center justify-between gap-2">
@@ -1173,6 +1248,7 @@ export default function App() {
                     <div className="space-y-2.5">
                       {sortedLeaderboard.map((p, idx) => {
                         const pickedNow = p.choices?.[gameState.round];
+                        const missedNow = Boolean(p.missedRounds?.[gameState.round]);
                         return (
                           <div
                             key={p.id}
@@ -1198,9 +1274,13 @@ export default function App() {
                                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                                         Выбор: {pickedNow}
                                       </span>
+                                    ) : missedNow ? (
+                                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                                        Штраф {AFK_PENALTY_PER_STAT}% (не ответил)
+                                      </span>
                                     ) : (
                                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
-                                        {isTimeUp ? 'Не успел ответить' : 'Думает...'}
+                                        Думает...
                                       </span>
                                     )}
                                   </div>
@@ -1266,12 +1346,11 @@ export default function App() {
                     Лобби игроков
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                    Укажите своё имя и фамилию, чтобы занять место. Вопросы откроются автоматически, как только администратор запустит игру. На каждый вопрос будет дано <strong className="text-slate-200">45 секунд</strong>.
+                    Укажите своё имя и фамилию, чтобы занять место. Вопросы откроются автоматически, как только администратор запустит игру. На каждый вопрос даётся <strong className="text-slate-200">45 секунд</strong>, а за пропуск без ответа начисляется штраф <strong className="text-rose-300">{AFK_PENALTY_PER_STAT}%</strong> по всем шкалам.
                   </p>
                 </div>
               </div>
 
-              {/* Форма входа/имени в лобби */}
               <form onSubmit={handleJoinOrRename} className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <input
                   type="text"
@@ -1289,7 +1368,6 @@ export default function App() {
                 </button>
               </form>
 
-              {/* Меню / список всех игроков в лобби */}
               <div className="space-y-2.5 pt-3 border-t border-slate-800">
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span className="font-semibold text-slate-200 flex items-center gap-1.5">
@@ -1402,7 +1480,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Итоговый рейтинг группы */}
             <div className="space-y-3 pt-2">
               <h3 className="font-bold text-base text-white">Таблица результатов участников</h3>
               <div className="space-y-2">
@@ -1429,7 +1506,6 @@ export default function App() {
         ) : (
           /* ================= АКТИВНЫЙ ЭКРАН ИГРОКА (ВО ВРЕМЯ РАУНДА) ================= */
           <div className="space-y-5">
-            {/* Карточка игрока и 4 шкалы (0–100%) */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
               <form onSubmit={handleJoinOrRename} className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1461,7 +1537,6 @@ export default function App() {
                 </div>
               </form>
 
-              {/* 4 шкалы (0–100%) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-800">
                 {[
                   { key: 'budget', label: 'Бюджет', crisisName: 'Банкротство', icon: Wallet, barClass: 'bg-emerald-500' },
@@ -1510,7 +1585,6 @@ export default function App() {
                 })}
               </div>
 
-              {/* Активные бонусы / статусы игрока */}
               {currentPlayer && (currentPlayer.nextMoodHalved || (currentPlayer.nextProductivityBonus || 0) > 0) && (
                 <div className="flex flex-wrap gap-2 mt-3">
                   {currentPlayer.nextMoodHalved && (
@@ -1527,7 +1601,6 @@ export default function App() {
               )}
             </section>
 
-            {/* Баннер кризисного вылета */}
             {myCrisis && (
               <section className="bg-rose-950/45 border border-rose-500/50 rounded-2xl p-4 sm:p-5 flex items-start gap-3.5">
                 <AlertTriangle className="w-6 h-6 text-rose-400 shrink-0 mt-0.5" />
@@ -1542,7 +1615,6 @@ export default function App() {
               </section>
             )}
 
-            {/* Спец-действия (по 1 применению за игру) */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-bold text-sm sm:text-base flex items-center gap-2 text-white">
@@ -1553,7 +1625,6 @@ export default function App() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {/* 1. Опрос команды */}
                 <button
                   type="button"
                   onClick={handleUseSurvey}
@@ -1580,7 +1651,6 @@ export default function App() {
                   </div>
                 </button>
 
-                {/* 2. Прокачка */}
                 <button
                   type="button"
                   onClick={handleUseBoost}
@@ -1607,7 +1677,6 @@ export default function App() {
                   </div>
                 </button>
 
-                {/* 3. Перезагрузка */}
                 <button
                   type="button"
                   onClick={handleUseReboot}
@@ -1636,9 +1705,7 @@ export default function App() {
               </div>
             </section>
 
-            {/* Ситуация, таймер 45 сек и 3 варианта ответа (БЕЗ показа изменений характеристик) */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
-              {/* Полоса таймера */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400 font-medium flex items-center gap-1.5">
@@ -1680,10 +1747,10 @@ export default function App() {
                     <CheckCircle2 className="w-4 h-4" />
                     Выбран вариант {myRoundChoice}
                   </span>
-                ) : isTimeUp ? (
+                ) : myMissedRound || isTimeUp ? (
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30">
                     <AlertTriangle className="w-4 h-4" />
-                    Время истекло — ждите следующий раунд
+                    Время вышло • Штраф {AFK_PENALTY_PER_STAT}%
                   </span>
                 ) : null}
               </div>
@@ -1691,7 +1758,7 @@ export default function App() {
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 pt-1">
                 {currentRoundObj.options.map(opt => {
                   const isChosen = myRoundChoice === opt.key;
-                  const disabled = Boolean(myCrisis) || Boolean(myRoundChoice) || isTimeUp;
+                  const disabled = Boolean(myCrisis) || Boolean(myRoundChoice) || isTimeUp || myMissedRound;
 
                   return (
                     <button
