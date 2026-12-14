@@ -3,7 +3,7 @@ import {
   Crown, Shield, User, Maximize2, Minimize2, Play, RotateCcw,
   Users, AlertTriangle, CheckCircle2, Sparkles, Zap, RefreshCw,
   Award, TrendingUp, Wallet, Smile, HeartHandshake, ChevronRight,
-  SlidersHorizontal, Lock, Timer, Hourglass, UserCheck, EyeOff
+  SlidersHorizontal, Lock, Timer, Hourglass, UserCheck, EyeOff, Trash2
 } from 'lucide-react';
 import { db, isFirebaseConfigured } from './firebaseConfig';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
@@ -716,6 +716,26 @@ export default function App() {
     showToast(`Вы в списке участников как «${cleanName}»`, 'success');
   };
 
+  // Админ: удалить одного игрока из лобби
+  const handleRemovePlayer = (playerId, playerName) => {
+    const nextPlayers = { ...(gameState.players || {}) };
+    delete nextPlayers[playerId];
+    persistGameState({
+      ...gameState,
+      players: nextPlayers
+    });
+    showToast(`Игрок «${playerName}» удалён из лобби`, 'info');
+  };
+
+  // Админ: удалить всех игроков из лобби
+  const handleClearLobby = () => {
+    persistGameState({
+      ...gameState,
+      players: {}
+    });
+    showToast('Список игроков в лобби очищен', 'info');
+  };
+
   // Спец-действия
   const handleUseSurvey = () => {
     if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active' || isTimeUp) return;
@@ -1167,12 +1187,22 @@ export default function App() {
                     <Users className="w-4 h-4 text-indigo-400" />
                     Игроки в лобби
                   </h3>
-                  <div className="flex items-center gap-3 text-xs text-slate-400">
+                  <div className="flex items-center gap-3 text-xs text-slate-400 flex-wrap">
                     <span className="inline-flex items-center gap-1 text-amber-300/90">
                       <EyeOff className="w-3.5 h-3.5" />
                       Вопросы скрыты до нажатия «Начать игру»
                     </span>
                     <span>{sortedLeaderboard.length} чел.</span>
+                    {sortedLeaderboard.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearLobby}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Очистить лобби
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1195,9 +1225,19 @@ export default function App() {
                             {p.name}
                           </span>
                         </div>
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 shrink-0">
-                          Готов
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                            Готов
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePlayer(p.id, p.name)}
+                            title={`Удалить «${p.name}» из лобби`}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
