@@ -3,7 +3,7 @@ import {
   Crown, Shield, User, Maximize2, Minimize2, Play, RotateCcw,
   Users, AlertTriangle, CheckCircle2, Sparkles, Zap, RefreshCw,
   Award, TrendingUp, Wallet, Smile, HeartHandshake, ChevronRight,
-  SlidersHorizontal, Lock, CheckCircle
+  SlidersHorizontal, Lock, Timer, Hourglass, UserCheck
 } from 'lucide-react';
 import { db, isFirebaseConfigured } from './firebaseConfig';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
@@ -15,6 +15,7 @@ export const ADMIN_IDS = [];
 const ADMIN_SECRET_PASSWORD = "31050210";
 
 const TOTAL_ROUNDS = 10;
+const ROUND_DURATION_SEC = 45;
 
 const ROUNDS = [
   {
@@ -284,14 +285,15 @@ const INITIAL_SPECIALS = {
 
 const INITIAL_GAME_STATE = {
   round: 1,
-  status: 'active',
+  status: 'lobby', // 'lobby' | 'active' | 'finished'
+  roundStartedAt: null,
   players: {},
   updatedAt: Date.now()
 };
 
-const LOCAL_SYNC_KEY = 'labor_tactics_game_state_v1';
+const LOCAL_SYNC_KEY = 'labor_tactics_game_state_v2';
 const LOCAL_USER_KEY = 'labor_tactics_demo_user_v1';
-const CHANNEL_NAME = 'labor_tactics_game_channel_v1';
+const CHANNEL_NAME = 'labor_tactics_game_channel_v2';
 
 function clampStat(val) {
   return Math.max(0, Math.min(100, Math.round(val)));
@@ -431,11 +433,21 @@ export default function App() {
 
   const [playerNameInput, setPlayerNameInput] = useState(identity.name);
   const [toast, setToast] = useState(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const showToast = useCallback((msg, tone = 'info') => {
     setToast({ msg, tone });
     setTimeout(() => setToast(null), 3200);
   }, []);
+
+  // Тик таймера каждую секунду во время активного раунда
+  useEffect(() => {
+    if (gameState.status !== 'active') return;
+    const interval = setInterval(() => {
+      setNowTick(Date.now());
+    }, 250);
+    return () => clearInterval(interval);
+  }, [gameState.status]);
 
   // Telegram Mini App
   useEffect(() => {
@@ -583,6 +595,15 @@ export default function App() {
     }
   }, [showToast]);
 
+  // Расчёт оставшегося времени (45 секунд на вопрос)
+  const timeLeftSec = useMemo(() => {
+    if (gameState.status !== 'active' || !gameState.roundStartedAt) return ROUND_DURATION_SEC;
+    const elapsedSec = Math.floor((nowTick - gameState.roundStartedAt) / 1000);
+    return Math.max(0, ROUND_DURATION_SEC - elapsedSec);
+  }, [gameState.status, gameState.roundStartedAt, nowTick]);
+
+  const isTimeUp = gameState.status === 'active' && timeLeftSec <= 0;
+
   const currentRoundObj = ROUNDS[Math.min(Math.max(gameState.round - 1, 0), TOTAL_ROUNDS - 1)];
   const currentPlayer = gameState.players[identity.id] || null;
 
@@ -615,6 +636,7 @@ export default function App() {
     }
   };
 
+  // Регистрация / обновление имени игрока в лобби
   const handleJoinOrRename = (e) => {
     e.preventDefault();
     const cleanName = (playerNameInput || '').trim() || identity.name;
@@ -631,12 +653,12 @@ export default function App() {
         [identity.id]: updatedPlayer
       }
     });
-    showToast(`Вы в игре как «${cleanName}»`, 'success');
+    showToast(`Вы в списке участников как «${cleanName}»`, 'success');
   };
 
   // Спец-действия
   const handleUseSurvey = () => {
-    if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active') return;
+    if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active' || isTimeUp) return;
     if (currentPlayer.specials.survey) return;
     if (currentPlayer.choices?.[gameState.round]) {
       showToast('Опрос нужно запускать до выбора ответа в текущем раунде', 'error');
@@ -659,7 +681,7 @@ export default function App() {
   };
 
   const handleUseBoost = () => {
-    if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active') return;
+    if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active' || isTimeUp) return;
     if (currentPlayer.specials.boost) return;
 
     const updatedPlayer = {
@@ -677,7 +699,7 @@ export default function App() {
   };
 
   const handleUseReboot = () => {
-    if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active') return;
+    if (!currentPlayer || currentPlayer.crisis || gameState.status !== 'active' || isTimeUp) return;
     if (currentPlayer.specials.reboot) return;
 
     const nextMood = clampStat(currentPlayer.stats.mood + 15);
@@ -697,7 +719,11 @@ export default function App() {
 
   const handleChooseOption = (option) => {
     if (gameState.status !== 'active') return;
-    const basePlayer = currentPlayer || createFreshPlayer(identity);
+    if (isTimeUp) {
+      showToast('Время на этот вопрос (45 сек) вышло!', 'error');
+      return;
+    }
+    const basePlayer = currentPlayer || createFreshPlayer({ ...identity, name: (playerNameInput || '').trim() || identity.name });
     if (basePlayer.crisis) {
       showToast('Вы выбыли из-за кризиса. Ожидайте финала или сброса игры.', 'error');
       return;
@@ -764,24 +790,43 @@ export default function App() {
     }
   };
 
+  // Админ: Начать игру из лобби
+  const handleStartGame = () => {
+    const startTs = Date.now();
+    setNowTick(startTs);
+    persistGameState({
+      ...gameState,
+      round: 1,
+      status: 'active',
+      roundStartedAt: startTs
+    });
+    showToast('Игра началась! Раунд 1 — 45 секунд на ответ.', 'success');
+  };
+
+  // Админ: Следующий раунд
   const handleNextRound = () => {
-    if (gameState.status === 'finished') return;
+    if (gameState.status !== 'active') return;
     if (gameState.round >= TOTAL_ROUNDS) {
       persistGameState({
         ...gameState,
-        status: 'finished'
+        status: 'finished',
+        roundStartedAt: null
       });
       showToast('Все 10 раундов завершены — открыт финал!', 'success');
       return;
     }
     const nextR = gameState.round + 1;
+    const startTs = Date.now();
+    setNowTick(startTs);
     persistGameState({
       ...gameState,
-      round: nextR
+      round: nextR,
+      roundStartedAt: startTs
     });
-    showToast(`Переход к раунду ${nextR} из ${TOTAL_ROUNDS}`, 'info');
+    showToast(`Раунд ${nextR} из ${TOTAL_ROUNDS} начался (45 сек.)`, 'info');
   };
 
+  // Админ: Сбросить игру в лобби
   const handleResetGame = () => {
     const resetPlayers = {};
     Object.entries(gameState.players || {}).forEach(([pid, p]) => {
@@ -793,10 +838,11 @@ export default function App() {
 
     persistGameState({
       round: 1,
-      status: 'active',
+      status: 'lobby',
+      roundStartedAt: null,
       players: resetPlayers
     });
-    showToast('Игра сброшена: Раунд 1, шкалы по 70%', 'info');
+    showToast('Игра сброшена: участники переведены в лобби ожидания', 'info');
   };
 
   const playersList = useMemo(() => {
@@ -826,12 +872,14 @@ export default function App() {
     return { total, activeCount, inCrisis, avgIndex, movedInRound };
   }, [playersList, gameState.round]);
 
+  const isLobby = gameState.status === 'lobby';
   const showFinalScreen = gameState.status === 'finished';
   const myCrisis = currentPlayer?.crisis || null;
   const myIndex = currentPlayer ? calcIndex(currentPlayer.stats) : 70;
   const myArchetype = getArchetype(myIndex, myCrisis);
   const myRoundChoice = currentPlayer?.choices?.[gameState.round] || null;
   const surveyRevealedHere = currentPlayer?.activeSurveyRound === gameState.round;
+  const timerPercent = Math.round((timeLeftSec / ROUND_DURATION_SEC) * 100);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-14">
@@ -868,11 +916,25 @@ export default function App() {
                   Экономика и социология труда
                 </h1>
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                  {showFinalScreen ? 'Финал (10/10)' : `Раунд ${gameState.round}/${TOTAL_ROUNDS}`}
+                  {isLobby
+                    ? 'Лобби ожидания'
+                    : showFinalScreen
+                    ? 'Финал (10/10)'
+                    : `Раунд ${gameState.round}/${TOTAL_ROUNDS}`}
                 </span>
+                {gameState.status === 'active' && (
+                  <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                    timeLeftSec <= 10
+                      ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 animate-pulse'
+                      : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                  }`}>
+                    <Timer className="w-3 h-3" />
+                    {timeLeftSec} сек
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400 truncate">
-                {identity.name} • {role === 'admin' ? '👑 Админ' : 'Игрок'}
+                {currentPlayer ? currentPlayer.name : identity.name} • {role === 'admin' ? '👑 Админ' : 'Игрок'}
               </p>
             </div>
           </div>
@@ -935,21 +997,34 @@ export default function App() {
                       Панель Главного Админа
                     </h2>
                     <p className="text-xs text-slate-400">
-                      Синхронизация хода игры для всех участников в реальном времени
+                      {isLobby
+                        ? 'Игроки собираются в лобби. Вопросы скрыты до старта.'
+                        : 'Управление раундами, таймером (45 сек.) и рейтингом участников'}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={handleNextRound}
-                    disabled={showFinalScreen}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 transition shadow-sm"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    {gameState.round >= TOTAL_ROUNDS ? 'Завершить игру (Финал)' : 'Следующий раунд'}
-                  </button>
+                  {isLobby ? (
+                    <button
+                      type="button"
+                      onClick={handleStartGame}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-lg shadow-emerald-500/20"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      Начать игру ({statsSummary.total} чел.)
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleNextRound}
+                      disabled={showFinalScreen}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 transition shadow-sm"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      {gameState.round >= TOTAL_ROUNDS ? 'Завершить игру (Финал)' : 'Следующий раунд'}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -957,7 +1032,7 @@ export default function App() {
                     className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 transition"
                   >
                     <RotateCcw className="w-4 h-4" />
-                    Сбросить игру
+                    В лобби (Сброс)
                   </button>
                 </div>
               </div>
@@ -965,12 +1040,18 @@ export default function App() {
               {/* Сводка */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
-                  <div className="text-xs text-slate-400">Раунд</div>
+                  <div className="text-xs text-slate-400">Этап / Таймер</div>
                   <div className="text-xl sm:text-2xl font-extrabold text-white mt-0.5">
-                    {showFinalScreen ? 'Финал' : `${gameState.round} / ${TOTAL_ROUNDS}`}
+                    {isLobby
+                      ? 'Лобби'
+                      : showFinalScreen
+                      ? 'Финал'
+                      : `${gameState.round} / ${TOTAL_ROUNDS}`}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Ход сделали: {statsSummary.movedInRound} из {statsSummary.total}
+                    {gameState.status === 'active'
+                      ? `Осталось: ${timeLeftSec} сек • Ход: ${statsSummary.movedInRound}/${statsSummary.total}`
+                      : 'Ожидание команды старта'}
                   </div>
                 </div>
 
@@ -979,7 +1060,7 @@ export default function App() {
                   <div className="text-xl sm:text-2xl font-extrabold text-indigo-300 mt-0.5">
                     {statsSummary.total}
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Активных игроков</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">Подключено к игре</div>
                 </div>
 
                 <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
@@ -1003,11 +1084,11 @@ export default function App() {
             </section>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Текущий раунд для ведущего */}
+              {/* Предпросмотр раунда для ведущего */}
               <section className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 h-fit">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
-                    Ситуация раунда №{currentRoundObj.id}
+                    {isLobby ? 'Первый вопрос (после старта)' : `Ситуация раунда №${currentRoundObj.id}`}
                   </span>
                   <span className="text-xs text-slate-400">{currentRoundObj.title}</span>
                 </div>
@@ -1042,12 +1123,12 @@ export default function App() {
                 </div>
               </section>
 
-              {/* Живой рейтинг */}
+              {/* Список игроков в лобби / Живой рейтинг */}
               <section className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-bold text-base flex items-center gap-2">
                     <Users className="w-4 h-4 text-indigo-400" />
-                    Живой рейтинг участников
+                    {isLobby ? 'Игроки в лобби' : 'Живой рейтинг участников'}
                   </h3>
                   <span className="text-xs text-slate-400">
                     {sortedLeaderboard.length} чел.
@@ -1056,7 +1137,7 @@ export default function App() {
 
                 {sortedLeaderboard.length === 0 ? (
                   <div className="bg-slate-950/60 border border-dashed border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
-                    Пока никто не присоединился. Откройте экран игрока и сделайте ход.
+                    Пока никто не зашёл в лобби. Подождите, пока игроки введут имена и нажмут «Войти».
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -1079,7 +1160,11 @@ export default function App() {
                               <div className="min-w-0">
                                 <div className="font-semibold text-sm text-white truncate flex items-center gap-2">
                                   <span>{p.name}</span>
-                                  {p.crisis ? (
+                                  {isLobby ? (
+                                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                      Готов к игре
+                                    </span>
+                                  ) : p.crisis ? (
                                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold">
                                       {p.crisis.label}
                                     </span>
@@ -1089,7 +1174,7 @@ export default function App() {
                                     </span>
                                   ) : (
                                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
-                                      Думает...
+                                      {isTimeUp ? 'Не успел ответить' : 'Думает...'}
                                     </span>
                                   )}
                                 </div>
@@ -1105,32 +1190,34 @@ export default function App() {
                           </div>
 
                           {/* 4 шкалы игрока */}
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-2.5 border-t border-slate-800/80 text-xs">
-                            <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
-                              <span className="text-slate-400">Бюджет</span>
-                              <span className={`font-bold ${p.stats.budget === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
-                                {p.stats.budget}%
-                              </span>
+                          {!isLobby && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-2.5 border-t border-slate-800/80 text-xs">
+                              <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+                                <span className="text-slate-400">Бюджет</span>
+                                <span className={`font-bold ${p.stats.budget === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
+                                  {p.stats.budget}%
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+                                <span className="text-slate-400">Выработка</span>
+                                <span className={`font-bold ${p.stats.productivity === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
+                                  {p.stats.productivity}%
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+                                <span className="text-slate-400">Настрой</span>
+                                <span className={`font-bold ${p.stats.mood === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
+                                  {p.stats.mood}%
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
+                                <span className="text-slate-400">Репутация</span>
+                                <span className={`font-bold ${p.stats.reputation === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
+                                  {p.stats.reputation}%
+                                </span>
+                              </div>
                             </div>
-                            <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
-                              <span className="text-slate-400">Выработка</span>
-                              <span className={`font-bold ${p.stats.productivity === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
-                                {p.stats.productivity}%
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
-                              <span className="text-slate-400">Настрой</span>
-                              <span className={`font-bold ${p.stats.mood === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
-                                {p.stats.mood}%
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg">
-                              <span className="text-slate-400">Репутация</span>
-                              <span className={`font-bold ${p.stats.reputation === 0 ? 'text-rose-400' : 'text-slate-100'}`}>
-                                {p.stats.reputation}%
-                              </span>
-                            </div>
-                          </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1138,6 +1225,91 @@ export default function App() {
                 )}
               </section>
             </div>
+          </div>
+        ) : isLobby ? (
+          /* ================= ЭКРАН ЛОББИ ДЛЯ ИГРОКОВ (ВОПРОСЫ СКРЫТЫ) ================= */
+          <div className="max-w-2xl mx-auto space-y-5 pt-2">
+            <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xl">
+              <div className="flex items-start gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+                  <Hourglass className="w-6 h-6 animate-pulse" />
+                </div>
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    Ожидание старта от ведущего
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-white">
+                    Лобби игроков
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                    Укажите своё имя и фамилию, чтобы занять место. Вопросы откроются автоматически, как только администратор запустит игру. На каждый вопрос будет дано <strong className="text-slate-200">45 секунд</strong>.
+                  </p>
+                </div>
+              </div>
+
+              {/* Форма входа/имени в лобби */}
+              <form onSubmit={handleJoinOrRename} className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <input
+                  type="text"
+                  value={playerNameInput}
+                  onChange={(e) => setPlayerNameInput(e.target.value)}
+                  placeholder="Введите имя и фамилию..."
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-bold text-white transition shrink-0 shadow-sm"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  {currentPlayer ? 'Обновить имя' : 'Войти в лобби'}
+                </button>
+              </form>
+
+              {/* Меню / список всех игроков в лобби */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-800">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Users className="w-4 h-4 text-indigo-400" />
+                    Участники в лобби
+                  </span>
+                  <span>Всего: {playersList.length} чел.</span>
+                </div>
+
+                {playersList.length === 0 ? (
+                  <div className="bg-slate-950/60 border border-dashed border-slate-800 rounded-xl p-6 text-center text-xs sm:text-sm text-slate-400">
+                    Список пока пуст — нажмите «Войти в лобби», чтобы появиться здесь первым.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                    {playersList.map((p, idx) => {
+                      const isMe = p.id === identity.id;
+                      return (
+                        <div
+                          key={p.id}
+                          className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm ${
+                            isMe
+                              ? 'bg-indigo-950/45 border-indigo-500/40 text-white'
+                              : 'bg-slate-950/60 border-slate-800 text-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-xs font-bold text-slate-500">#{idx + 1}</span>
+                            <span className="font-semibold truncate">{p.name}</span>
+                          </div>
+                          {isMe ? (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
+                              Это вы
+                            </span>
+                          ) : (
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="В сети" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
           </div>
         ) : showFinalScreen ? (
           /* ================= ЭКРАН ФИНАЛА (ПОСЛЕ 10-ГО РАУНДА) ================= */
@@ -1231,9 +1403,9 @@ export default function App() {
             </div>
           </section>
         ) : (
-          /* ================= ЭКРАН ИГРОКА ================= */
+          /* ================= АКТИВНЫЙ ЭКРАН ИГРОКА (ВО ВРЕМЯ РАУНДА) ================= */
           <div className="space-y-5">
-            {/* Карточка игрока и имя */}
+            {/* Карточка игрока и 4 шкалы (0–100%) */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
               <form onSubmit={handleJoinOrRename} className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1361,9 +1533,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleUseSurvey}
-                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.survey)}
+                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.survey) || isTimeUp}
                   className={`text-left rounded-xl border p-3.5 transition flex flex-col justify-between gap-2 ${
-                    currentPlayer?.specials?.survey
+                    currentPlayer?.specials?.survey || isTimeUp
                       ? 'bg-slate-950/40 border-slate-800/70 opacity-55 cursor-not-allowed'
                       : 'bg-slate-950/75 border-slate-700 hover:border-amber-400/70 hover:bg-slate-900'
                   }`}
@@ -1388,9 +1560,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleUseBoost}
-                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.boost)}
+                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.boost) || isTimeUp}
                   className={`text-left rounded-xl border p-3.5 transition flex flex-col justify-between gap-2 ${
-                    currentPlayer?.specials?.boost
+                    currentPlayer?.specials?.boost || isTimeUp
                       ? 'bg-slate-950/40 border-slate-800/70 opacity-55 cursor-not-allowed'
                       : 'bg-slate-950/75 border-slate-700 hover:border-indigo-400/70 hover:bg-slate-900'
                   }`}
@@ -1415,9 +1587,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleUseReboot}
-                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.reboot)}
+                  disabled={Boolean(myCrisis) || Boolean(currentPlayer?.specials?.reboot) || isTimeUp}
                   className={`text-left rounded-xl border p-3.5 transition flex flex-col justify-between gap-2 ${
-                    currentPlayer?.specials?.reboot
+                    currentPlayer?.specials?.reboot || isTimeUp
                       ? 'bg-slate-950/40 border-slate-800/70 opacity-55 cursor-not-allowed'
                       : 'bg-slate-950/75 border-slate-700 hover:border-emerald-400/70 hover:bg-slate-900'
                   }`}
@@ -1440,9 +1612,36 @@ export default function App() {
               </div>
             </section>
 
-            {/* Ситуация и 3 варианта ответа текущего раунда */}
+            {/* Ситуация, таймер 45 сек и 3 варианта ответа (БЕЗ показа изменений характеристик) */}
             <section className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* Полоса таймера */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400 font-medium flex items-center gap-1.5">
+                    <Timer className={`w-3.5 h-3.5 ${timeLeftSec <= 10 ? 'text-rose-400' : 'text-cyan-400'}`} />
+                    Время на ответ:
+                  </span>
+                  <span className={`font-extrabold ${
+                    isTimeUp
+                      ? 'text-rose-400'
+                      : timeLeftSec <= 10
+                      ? 'text-rose-400'
+                      : 'text-cyan-300'
+                  }`}>
+                    {isTimeUp ? 'Время вышло (0 сек)' : `${timeLeftSec} сек из ${ROUND_DURATION_SEC}`}
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-200 ${
+                      timeLeftSec <= 10 ? 'bg-rose-500' : 'bg-cyan-400'
+                    }`}
+                    style={{ width: `${timerPercent}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-indigo-400">
                     Раунд {currentRoundObj.id} из {TOTAL_ROUNDS} • {currentRoundObj.title}
@@ -1452,18 +1651,23 @@ export default function App() {
                   </h2>
                 </div>
 
-                {myRoundChoice && (
+                {myRoundChoice ? (
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                     <CheckCircle2 className="w-4 h-4" />
                     Выбран вариант {myRoundChoice}
                   </span>
-                )}
+                ) : isTimeUp ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                    <AlertTriangle className="w-4 h-4" />
+                    Время истекло — ждите следующий раунд
+                  </span>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 pt-1">
                 {currentRoundObj.options.map(opt => {
                   const isChosen = myRoundChoice === opt.key;
-                  const disabled = Boolean(myCrisis) || Boolean(myRoundChoice);
+                  const disabled = Boolean(myCrisis) || Boolean(myRoundChoice) || isTimeUp;
 
                   return (
                     <button
@@ -1471,7 +1675,7 @@ export default function App() {
                       type="button"
                       disabled={disabled}
                       onClick={() => handleChooseOption(opt)}
-                      className={`text-left rounded-2xl border p-4 transition flex flex-col justify-between gap-4 ${
+                      className={`text-left rounded-2xl border p-4 transition flex flex-col justify-between gap-3 ${
                         isChosen
                           ? 'bg-indigo-950/50 border-indigo-400 ring-2 ring-indigo-500/30'
                           : disabled
@@ -1495,38 +1699,6 @@ export default function App() {
                           <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-2.5 text-xs text-amber-200 leading-relaxed">
                             <strong className="text-amber-300">Риск (Опрос команды):</strong> {opt.riskHint}
                           </div>
-                        )}
-                      </div>
-
-                      {/* Эффекты шкал */}
-                      <div className="flex flex-wrap gap-1.5 pt-2.5 border-t border-slate-800/80 text-xs">
-                        {opt.effects.budget !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.budget >= 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Бюджет {opt.effects.budget > 0 ? `+${opt.effects.budget}%` : `${opt.effects.budget}%`}
-                          </span>
-                        )}
-                        {opt.effects.productivity !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.productivity >= 0 ? 'bg-indigo-500/15 text-indigo-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Выработка {opt.effects.productivity > 0 ? `+${opt.effects.productivity}%` : `${opt.effects.productivity}%`}
-                          </span>
-                        )}
-                        {opt.effects.mood !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.mood >= 0 ? 'bg-amber-500/15 text-amber-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Настрой {opt.effects.mood > 0 ? `+${opt.effects.mood}%` : `${opt.effects.mood}%`}
-                          </span>
-                        )}
-                        {opt.effects.reputation !== undefined && (
-                          <span className={`px-2 py-0.5 rounded-md font-semibold ${
-                            opt.effects.reputation >= 0 ? 'bg-cyan-500/15 text-cyan-300' : 'bg-rose-500/15 text-rose-300'
-                          }`}>
-                            Репутация {opt.effects.reputation > 0 ? `+${opt.effects.reputation}%` : `${opt.effects.reputation}%`}
-                          </span>
                         )}
                       </div>
                     </button>
@@ -1556,7 +1728,7 @@ export default function App() {
               </button>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Для доступа к управлению раундами, сбросу игры и сводному рейтингу введите секретный пароль администратора:
+              Для доступа к управлению лобби, раундами и сводному рейтингу введите секретный пароль администратора:
             </p>
             <form onSubmit={handlePasswordSubmit} className="space-y-3">
               <input
